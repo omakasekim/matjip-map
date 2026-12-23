@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "lists": "node scripts/build-lists.mjs",
+    "typecheck": "tsc",
     "test": "vitest run"
   },
   "dependencies": {

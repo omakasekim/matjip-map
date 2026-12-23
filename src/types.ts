@@ -22,6 +22,10 @@ export interface Place {
   mt?: number;       // Total menu count
   b?: string;        // Prestige / rating badge (Tabelog, Michelin, etc.)
   u?: string;        // External URL (e.g. Tabelog page)
+  an?: string[];     // Other names of the same place, from merged entries
+  oi?: number[];     // Ids of merged entries, so that old links and favourites still work
+  q?: ('area' | 'kind')[]; // Uncertain: only a district is known / not registered as a restaurant
+  sm?: number;       // Id of an entry that may be the same place
 }
 
 export interface MapBounds {

@@ -139,13 +139,13 @@ describe('external map links', () => {
     expect(getKakaoMapUrl(place())).toBe(`https://map.kakao.com/link/search/${q}`);
   });
 
-  it('searches Google by full address, or by region when the address is only coordinates', () => {
+  it('searches Google by full address, or by coordinates when they are all there is', () => {
     expect(getGoogleMapUrl(place())).toBe(
       `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent('향동가 서울 강남구 논현로136길 15 1층')}`,
     );
-    const coordOnly = place({ co: 'JP', n: '鮨 さいとう', r: '도쿄', a: '도쿄 (35.66, 139.73)' });
+    const coordOnly = place({ co: 'JP', n: '鮨 さいとう', r: '도쿄', a: '도쿄 (35.66, 139.73)', lat: 35.66, lng: 139.73 });
     expect(getGoogleMapUrl(coordOnly)).toBe(
-      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent('鮨 さいとう 도쿄')}`,
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent('35.66,139.73')}`,
     );
   });
 
@@ -170,8 +170,8 @@ describe('bundled dataset', () => {
       acc[p.co] = (acc[p.co] ?? 0) + 1;
       return acc;
     }, {});
-    expect(ALL_PLACES).toHaveLength(11025);
-    expect(byCountry).toEqual({ KR: 2700, JP: 7624, HK: 244, TW: 457 });
+    expect(ALL_PLACES).toHaveLength(10494);
+    expect(byCountry).toEqual({ KR: 2651, JP: 7142, HK: 244, TW: 457 });
   });
 
   it('has unique ids and finite coordinates for every place', () => {
