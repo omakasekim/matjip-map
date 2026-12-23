@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { X, Copy, Check, Download, MessageSquare } from 'lucide-react';
 import { Place } from '../types';
 import { buildDiscordChunks, buildMarkdownExport } from '../utils/format';
@@ -14,6 +14,15 @@ export const DiscordShareModal: React.FC<DiscordShareModalProps> = ({
   filterLabel,
   onClose,
 }) => {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  useLayoutEffect(() => {
+    // A real modal dialog keeps the focus inside, closes with Escape and gives the focus back.
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  const [copyFailed, setCopyFailed] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const chunks = useMemo(() => buildDiscordChunks(places, filterLabel, 1880), [places, filterLabel]);
 
@@ -21,9 +30,10 @@ export const DiscordShareModal: React.FC<DiscordShareModalProps> = ({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedIdx(idx);
+      setCopyFailed(false);
       setTimeout(() => setCopiedIdx(null), 1800);
     } catch {
-      // ignore
+      setCopyFailed(true);
     }
   };
 
@@ -39,12 +49,18 @@ export const DiscordShareModal: React.FC<DiscordShareModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[2000] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+    <dialog
+      ref={dialogRef}
+      aria-label="디스코드 복붙과 마크다운 내보내기"
+      className="m-auto w-full max-w-2xl bg-transparent p-4 backdrop:bg-black/70"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[82vh] flex flex-col bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-slate-100"
+        className="w-full max-h-[82dvh] flex flex-col bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -69,6 +85,7 @@ export const DiscordShareModal: React.FC<DiscordShareModalProps> = ({
             </button>
             <button
               onClick={onClose}
+              aria-label="닫기"
               className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white transition"
             >
               <X className="w-4 h-4" />
@@ -78,6 +95,11 @@ export const DiscordShareModal: React.FC<DiscordShareModalProps> = ({
 
         {/* Body */}
         <div className="p-4 overflow-y-auto space-y-3">
+          {copyFailed && (
+            <p role="alert" className="text-xs text-rose-300 text-center">
+              복사하지 못했습니다. 아래 글을 직접 선택해 복사해 주세요.
+            </p>
+          )}
           {chunks.length === 0 ? (
             <div className="text-center py-12 text-slate-400 text-sm">
               현재 필터에 해당하는 식당이 없습니다.
@@ -120,6 +142,6 @@ export const DiscordShareModal: React.FC<DiscordShareModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

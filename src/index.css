@@ -31,10 +31,10 @@
 
 /* Leaflet overrides */
 .leaflet-container {
-  font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   background: #0b1120;
 }
-.light-map .leaflet-container {
+.light-map.leaflet-container {
   background: #e2e8f0;
 }
 
@@ -112,4 +112,23 @@
 }
 .leaflet-tooltip.matjip-tooltip::before {
   border-top-color: rgba(15, 23, 42, 0.94);
+}
+
+.leaflet-container .leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.85);
+  color: #1e293b;
+}
+
+:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

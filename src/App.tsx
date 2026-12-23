@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   MapPin,
@@ -32,48 +32,59 @@ import { CameraTarget, MapView } from './components/MapView';
 import { PlaceDetailCard } from './components/PlaceDetailCard';
 import { DiscordShareModal } from './components/DiscordShareModal';
 import { FullListView, SortKey } from './components/FullListView';
-import { formatMenuSummary, getCountryLabel, haversineKm } from './utils/format';
+import { formatMenuSummary, formatNotes, getCountryLabel, haversineKm } from './utils/format';
+import { createSearcher } from './utils/search';
+import { parseUrlState, reconcile, resolveIds, toQueryString } from './utils/urlState';
 
 const FAV_STORAGE_KEY = 'matjip_map_favorites_v2';
 const PAGE_SIZE = 60;
+const BASEMAP_STORAGE_KEY = 'matjip_map_basemap';
 type ViewMode = 'map' | 'list';
 
-function parseCountryParam(v: string | null): CountryFilter {
-  if (v === 'KR' || v === 'JP' || v === 'HK' || v === 'TW' || v === 'ALL') return v;
-  return 'ALL';
+const searcher = createSearcher();
+const byName = new Intl.Collator('ko');
+
+function savedBasemap(): BasemapStyle {
+  try {
+    const saved = localStorage.getItem(BASEMAP_STORAGE_KEY);
+    return saved === 'dark' || saved === 'voyager' ? saved : 'osm';
+  } catch {
+    return 'osm';
+  }
 }
 
 export function App() {
   const [allPlaces, setAllPlaces] = useState<Place[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [tilesFailing, setTilesFailing] = useState(false);
+  const [initial] = useState(() => parseUrlState(window.location.search));
 
   // Filters
-  const [country, setCountry] = useState<CountryFilter>(() =>
-    parseCountryParam(new URLSearchParams(window.location.search).get('country')),
-  );
-  const [query, setQuery] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
-  const [region, setRegion] = useState(() => new URLSearchParams(window.location.search).get('region') || '전체');
-  const [subregion, setSubregion] = useState(() => new URLSearchParams(window.location.search).get('sub') || '전체');
-  const [macroCat, setMacroCat] = useState(() => new URLSearchParams(window.location.search).get('cat') || '전체');
-  const [badgeFilter, setBadgeFilter] = useState<BadgeFilter>('ALL');
+  const [country, setCountry] = useState<CountryFilter>(initial.country);
+  const [query, setQuery] = useState(initial.q);
+  const deferredQuery = useDeferredValue(query);
+  const [region, setRegion] = useState(initial.region);
+  const [subregion, setSubregion] = useState(initial.sub);
+  const [macroCat, setMacroCat] = useState(initial.cat);
+  const [badgeFilter, setBadgeFilter] = useState<BadgeFilter>(initial.badge);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [onlyInBounds, setOnlyInBounds] = useState(false);
   const [mapBounds, setMapBounds] = useState<MapBounds | null>(null);
 
   // UI State
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    new URLSearchParams(window.location.search).get('view') === 'list' ? 'list' : 'map',
-  );
+  const [viewMode, setViewMode] = useState<ViewMode>(initial.view);
   const [sortBy, setSortBy] = useState<SortKey>('default');
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
-  const [basemap, setBasemap] = useState<BasemapStyle>('osm');
+  const [basemap, setBasemap] = useState<BasemapStyle>(savedBasemap);
   const [fitTrigger, setFitTrigger] = useState(0);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [shareOpen, setShareOpen] = useState(false);
-  const [showFilters, setShowFilters] = useState(true);
+  const [showFilters, setShowFilters] = useState(() => window.innerHeight >= 700);
 
   // GPS
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
@@ -91,44 +102,63 @@ export function App() {
 
   // Load dataset
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
     fetch('./places.json')
       .then((res) => {
-        if (!res.ok) throw new Error(`데이터 로드 실패 (${res.status})`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
       .then((data: Place[]) => {
+        if (cancelled) return;
+        const wanted = reconcile(initial, data);
+        const currentId = resolveIds(data);
         setAllPlaces(data);
-        const params = new URLSearchParams(window.location.search);
-        const placeParam = params.get('place');
-        if (placeParam) {
-          const found = data.find((p) => String(p.i) === placeParam);
-          if (found) setSelectedPlace(found);
+        setRegion(wanted.region);
+        setSubregion(wanted.sub);
+        // Entries can be merged later: keep favourites that were saved under an old id.
+        setFavorites((prev) => new Set([...prev].map((id) => currentId(id) ?? id)));
+
+        const found = wanted.place === null ? null : (data.find((p) => p.i === wanted.place) ?? null);
+        if (found) {
+          setSelectedPlace(found);
         } else {
-          const initCountry = parseCountryParam(params.get('country'));
-          if (initCountry !== 'ALL') {
-            const c = COUNTRY_BY_CODE[initCountry];
+          if (initial.place !== null) setNotice('링크에 있는 식당이 목록에 없습니다.');
+          const narrowed = wanted.q || wanted.region !== '전체' || wanted.sub !== '전체' || wanted.cat !== '전체' || wanted.badge !== 'ALL';
+          if (narrowed) setTimeout(() => setFitTrigger((x) => x + 1), 30);
+          else if (wanted.country !== 'ALL') {
+            const c = COUNTRY_BY_CODE[wanted.country];
             setCameraTarget({ lat: c.center[0], lng: c.center[1], zoom: c.zoom, seq: Date.now() });
           }
         }
+        setLoading(false);
       })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, []);
+      .catch((err: Error) => {
+        if (cancelled) return;
+        setError(`맛집 데이터를 불러오지 못했습니다. 인터넷 연결을 확인해 주세요. (${err.message})`);
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadAttempt]);
 
-  // Sync URL query params cleanly
+  // Keep the address bar shareable. Not before the data is there, or the wanted place would be lost.
   useEffect(() => {
-    const params = new URLSearchParams();
-    if (country !== 'ALL') params.set('country', country);
-    if (query.trim()) params.set('q', query.trim());
-    if (region !== '전체') params.set('region', region);
-    if (subregion !== '전체') params.set('sub', subregion);
-    if (macroCat !== '전체') params.set('cat', macroCat);
-    if (viewMode === 'list') params.set('view', 'list');
-    if (selectedPlace) params.set('place', String(selectedPlace.i));
-    const qs = params.toString();
-    const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
-    window.history.replaceState(null, '', nextUrl);
-  }, [country, query, region, subregion, macroCat, viewMode, selectedPlace]);
+    if (allPlaces.length === 0) return;
+    const qs = toQueryString({
+      country,
+      q: deferredQuery,
+      region,
+      sub: subregion,
+      cat: macroCat,
+      badge: badgeFilter,
+      view: viewMode,
+      place: selectedPlace?.i ?? null,
+    });
+    window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+  }, [allPlaces, country, deferredQuery, region, subregion, macroCat, badgeFilter, viewMode, selectedPlace]);
 
   const toggleFavorite = useCallback((id: number) => {
     setFavorites((prev) => {
@@ -174,8 +204,8 @@ export function App() {
 
   // Filtered places
   const filteredPlaces = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const score = searcher(deferredQuery);
+    const scores = new Map<number, number>();
 
     const out = allPlaces.filter((p) => {
       if (country !== 'ALL' && p.co !== country) return false;
@@ -192,31 +222,22 @@ export function App() {
         if (badgeFilter === 'LOCAL' && !b.includes('로컬 명소')) return false;
       }
 
-      if (tokens.length > 0) {
-        const menusTxt = p.m ? p.m.map((x) => x.n).join(' ') : '';
-        const hay = `${p.n} ${p.c} ${p.mc} ${p.r} ${p.sr} ${p.a} ${p.b || ''} ${menusTxt}`.toLowerCase();
-        for (const t of tokens) {
-          if (!hay.includes(t)) return false;
-        }
-      }
-      return true;
+      const points = score(p);
+      scores.set(p.i, points);
+      return points > 0;
     });
 
-    if (sortBy === 'name') {
-      return [...out].sort((a, b) => a.n.localeCompare(b.n, 'ko'));
+    if (sortBy === 'name') return out.sort((a, b) => byName.compare(a.n, b.n));
+    if (sortBy === 'menus') return out.sort((a, b) => (b.mt ?? 0) - (a.mt ?? 0));
+    if (userLocation) {
+      const km = new Map(out.map((p) => [p.i, haversineKm(userLocation.lat, userLocation.lng, p.lat, p.lng)]));
+      return out.sort((a, b) => km.get(a.i)! - km.get(b.i)!);
     }
-    if (sortBy === 'menus') {
-      return [...out].sort((a, b) => (b.mt ?? 0) - (a.mt ?? 0));
-    }
-    if ((sortBy === 'distance' || sortBy === 'default') && userLocation) {
-      return [...out].sort(
-        (a, b) =>
-          haversineKm(userLocation.lat, userLocation.lng, a.lat, a.lng) -
-          haversineKm(userLocation.lat, userLocation.lng, b.lat, b.lng),
-      );
-    }
+    // Places whose own name was typed come first.
+    if (deferredQuery.trim()) return out.sort((a, b) => scores.get(b.i)! - scores.get(a.i)!);
     return out;
-  }, [allPlaces, country, query, region, subregion, macroCat, badgeFilter, onlyFavorites, favorites, userLocation, sortBy]);
+    // The full set of favourites matters only while it is a filter.
+  }, [allPlaces, country, deferredQuery, region, subregion, macroCat, badgeFilter, onlyFavorites, onlyFavorites ? favorites : null, userLocation, sortBy]);
 
   const listPlaces = useMemo(() => {
     if (!onlyInBounds || !mapBounds) return filteredPlaces;
@@ -257,14 +278,14 @@ export function App() {
     const pool = listPlaces.length > 0 ? listPlaces : filteredPlaces;
     if (pool.length === 0) return;
     const pick = pool[Math.floor(Math.random() * pool.length)];
-    setSelectedPlace(pick);
+    selectPlace(pick);
     setViewMode('map');
     if (window.innerWidth < 768) setSidebarOpen(false);
   };
 
   const handleLocateMe = () => {
     if (!navigator.geolocation) {
-      alert('이 브라우저에서는 위치 정보를 지원하지 않습니다.');
+      setNotice('이 브라우저에서는 위치 정보를 쓸 수 없습니다. 지역이나 주소로 검색해 주세요.');
       return;
     }
     setLocating(true);
@@ -272,18 +293,42 @@ export function App() {
       (pos) => {
         setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
         setLocating(false);
+        setNotice(null);
       },
-      () => {
-        alert('현재 위치를 가져올 수 없습니다. 브라우저 위치 권한을 확인해 주세요.');
+      (err) => {
+        setNotice(
+          err.code === err.PERMISSION_DENIED
+            ? '위치 권한이 꺼져 있습니다. 브라우저 설정에서 허용하거나 지역으로 검색해 주세요.'
+            : '현재 위치를 찾지 못했습니다. 잠시 뒤 다시 시도하거나 지역으로 검색해 주세요.',
+        );
         setLocating(false);
       },
-      { enableHighAccuracy: true, timeout: 8000 },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
     );
   };
 
   const cycleBasemap = () => {
-    setBasemap((prev) => (prev === 'osm' ? 'dark' : prev === 'dark' ? 'voyager' : 'osm'));
+    const next: BasemapStyle = basemap === 'osm' ? 'dark' : basemap === 'dark' ? 'voyager' : 'osm';
+    setBasemap(next);
+    setTilesFailing(false);
+    try {
+      localStorage.setItem(BASEMAP_STORAGE_KEY, next);
+    } catch {
+      // private mode: the choice lasts for this visit
+    }
   };
+
+  // The card takes the focus when it opens and gives it back when it closes.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const selectPlace = useCallback((p: Place) => {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSelectedPlace(p);
+  }, []);
+  const closePlace = useCallback(() => {
+    setSelectedPlace(null);
+    if (returnFocusRef.current?.isConnected) returnFocusRef.current.focus({ preventScroll: true });
+    returnFocusRef.current = null;
+  }, []);
 
   const basemapLabel = basemap === 'osm' ? '표준 지도' : basemap === 'dark' ? '다크 맵' : '클린 맵';
 
@@ -335,12 +380,13 @@ export function App() {
     onlyInBounds;
 
   return (
-    <div className="relative h-screen w-screen flex overflow-hidden bg-[#070B14] text-slate-100">
+    <div className="relative h-screen h-dvh w-screen flex overflow-hidden bg-[#070B14] text-slate-100">
       {/* Sidebar Drawer */}
       <aside
-        className={`fixed md:relative top-0 left-0 z-[1100] h-full bg-[#0B1120]/96 backdrop-blur-xl border-r border-slate-800/90 flex flex-col transition-all duration-200 ${
-          sidebarOpen ? 'w-[92vw] max-w-[400px] translate-x-0' : 'w-0 -translate-x-full md:translate-x-0 overflow-hidden border-r-0'
+        className={`fixed md:relative top-0 left-0 z-[1100] h-full bg-[#0B1120]/95 backdrop-blur-xl border-r border-slate-800/90 flex flex-col transition-all duration-200 ${
+          sidebarOpen ? 'w-[92vw] max-w-[400px] translate-x-0' : 'w-0 invisible -translate-x-full md:translate-x-0 overflow-hidden border-r-0'
         }`}
+        aria-label="검색과 필터"
       >
         {/* Brand Header */}
         <div className="px-4 pt-3.5 pb-3 border-b border-slate-800/80 shrink-0">
@@ -351,7 +397,7 @@ export function App() {
               </div>
               <div className="min-w-0">
                 <h1 className="text-base font-extrabold tracking-tight text-white truncate">맛집 지도</h1>
-                <p className="text-[11px] text-slate-400 tabular-nums">
+                <p className="text-[11px] text-slate-400 tabular-nums" aria-live="polite">
                   4개국 {allPlaces.length.toLocaleString('ko-KR')}곳 · 표시{' '}
                   <span className="text-cyan-400 font-bold">{listPlaces.length.toLocaleString('ko-KR')}곳</span>
                 </p>
@@ -364,6 +410,7 @@ export function App() {
                 target="_blank"
                 rel="noopener noreferrer"
                 title="국가별 마크다운 리스트 보기"
+                aria-label="국가별 마크다운 리스트 보기"
                 className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition"
               >
                 <BookOpen className="w-4 h-4" />
@@ -386,6 +433,7 @@ export function App() {
                 <button
                   key={c.code}
                   onClick={() => handleCountryChange(c.code)}
+                  aria-pressed={active}
                   className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-xl border text-[11px] font-bold transition ${
                     active
                       ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400 shadow-sm'
@@ -394,7 +442,7 @@ export function App() {
                 >
                   <span className="text-sm leading-none">{c.flag}</span>
                   <span className="mt-1 truncate max-w-full">{c.label}</span>
-                  <span className={`text-[9px] tabular-nums ${active ? 'text-cyan-300' : 'text-slate-500'}`}>
+                  <span className={`text-[9px] tabular-nums ${active ? 'text-cyan-300' : 'text-slate-400'}`}>
                     {(countryCounts[c.code] || 0).toLocaleString()}
                   </span>
                 </button>
@@ -406,14 +454,17 @@ export function App() {
           <div className="mt-2.5 relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search"
+              aria-label="맛집 검색"
+              autoComplete="off"
+              enterKeyHint="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') setFitTrigger((x) => x + 1);
               }}
-              placeholder="식당명, 메뉴, 지역 검색 (수원, 도쿄, 라멘, 딤섬...)"
-              className="w-full pl-9 pr-16 py-2 rounded-xl bg-slate-950/90 border border-slate-700/80 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition"
+              placeholder="식당·메뉴·지역 (ㅍㅇㄴㅁ, 台北, ramen)"
+              className="w-full pl-9 pr-16 py-2 rounded-xl bg-slate-950/90 border border-slate-700/80 text-base md:text-sm [&::-webkit-search-cancel-button]:hidden text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition"
             />
             <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
               {query && (
@@ -427,6 +478,7 @@ export function App() {
               )}
               <button
                 onClick={() => setShowFilters((v) => !v)}
+                aria-expanded={showFilters}
                 className={`p-1.5 rounded-lg transition ${
                   showFilters ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
                 }`}
@@ -455,6 +507,7 @@ export function App() {
             </button>
             <button
               onClick={() => setOnlyFavorites((v) => !v)}
+              aria-pressed={onlyFavorites}
               className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
                 onlyFavorites
                   ? 'bg-rose-500/25 text-rose-200 border-rose-500/50'
@@ -466,6 +519,7 @@ export function App() {
             </button>
             <button
               onClick={() => setOnlyInBounds((v) => !v)}
+              aria-pressed={onlyInBounds}
               className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
                 onlyInBounds
                   ? 'bg-emerald-500/25 text-emerald-200 border-emerald-500/50'
@@ -494,6 +548,7 @@ export function App() {
               <div className="flex gap-1.5 overflow-x-auto pb-1">
                 <button
                   onClick={() => handleRegionChange('전체')}
+                  aria-pressed={region === '전체'}
                   className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border transition ${
                     region === '전체'
                       ? 'bg-cyan-500 text-slate-950 border-cyan-400'
@@ -506,6 +561,7 @@ export function App() {
                   <button
                     key={r}
                     onClick={() => handleRegionChange(r)}
+                    aria-pressed={region === r}
                     className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border transition ${
                       region === r
                         ? 'bg-cyan-500 text-slate-950 border-cyan-400'
@@ -521,6 +577,7 @@ export function App() {
             {/* Subregion + Badge/Rating filter row */}
             <div className="grid grid-cols-2 gap-1.5">
               <select
+                aria-label="세부 지역"
                 value={subregion}
                 onChange={(e) => handleSubregionChange(e.target.value)}
                 className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 truncate"
@@ -534,6 +591,7 @@ export function App() {
               </select>
 
               <select
+                aria-label="등급"
                 value={badgeFilter}
                 onChange={(e) => setBadgeFilter(e.target.value as BadgeFilter)}
                 className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 truncate"
@@ -556,6 +614,7 @@ export function App() {
                     <button
                       key={mc}
                       onClick={() => setMacroCat(mc)}
+                      aria-pressed={macroCat === mc}
                       className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border transition flex items-center gap-1 ${
                         macroCat === mc
                           ? 'bg-blue-500 text-white border-blue-400'
@@ -577,7 +636,15 @@ export function App() {
           {loading ? (
             <div className="p-8 text-center text-sm text-slate-400">4개국 맛집 데이터를 불러오는 중...</div>
           ) : error ? (
-            <div className="p-8 text-center text-sm text-rose-400">{error}</div>
+            <div className="p-8 text-center space-y-3" role="alert">
+              <p className="text-sm text-rose-300">{error}</p>
+              <button
+                onClick={() => setLoadAttempt((n) => n + 1)}
+                className="text-xs px-3 py-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
+              >
+                다시 시도
+              </button>
+            </div>
           ) : listPlaces.length === 0 ? (
             <div className="p-8 text-center space-y-2">
               <p className="text-sm text-slate-300 font-medium">조건에 맞는 맛집이 없습니다.</p>
@@ -600,8 +667,9 @@ export function App() {
                 return (
                   <button
                     key={p.i}
+                    aria-current={isSelected || undefined}
                     onClick={() => {
-                      setSelectedPlace(p);
+                      selectPlace(p);
                       if (viewMode === 'list') setViewMode('map');
                       if (window.innerWidth < 768) setSidebarOpen(false);
                     }}
@@ -625,9 +693,10 @@ export function App() {
                           <span className="mr-1">{meta.emoji}</span>
                           {formatMenuSummary(p, 3)}
                         </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                        <p className="text-[11px] text-slate-400 mt-0.5 truncate">
                           {getCountryLabel(p.co)} · {p.a}
                         </p>
+                        {formatNotes(p) && <p className="text-[11px] text-amber-300/90 mt-0.5">{formatNotes(p)}</p>}
                       </div>
                       {dist !== null && (
                         <span className="shrink-0 text-[11px] font-semibold text-cyan-400 tabular-nums">
@@ -665,7 +734,7 @@ export function App() {
               className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900/95 backdrop-blur-md border border-slate-700 text-slate-100 shadow-xl hover:bg-slate-800 transition text-xs font-bold"
             >
               <PanelLeftOpen className="w-4 h-4 text-cyan-400" />
-              <span>검색/필터 ({listPlaces.length.toLocaleString('ko-KR')})</span>
+              <span className="whitespace-nowrap">검색/필터 ({listPlaces.length.toLocaleString('ko-KR')})</span>
             </button>
           )}
 
@@ -673,6 +742,7 @@ export function App() {
           <div className="flex items-center p-1 rounded-xl bg-slate-900/95 backdrop-blur-md border border-slate-700 shadow-xl">
             <button
               onClick={() => setViewMode('map')}
+              aria-pressed={viewMode === 'map'}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition ${
                 viewMode === 'map'
                   ? 'bg-cyan-500 text-slate-950 shadow'
@@ -684,6 +754,7 @@ export function App() {
             </button>
             <button
               onClick={() => setViewMode('list')}
+              aria-pressed={viewMode === 'list'}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition ${
                 viewMode === 'list'
                   ? 'bg-cyan-500 text-slate-950 shadow'
@@ -697,15 +768,16 @@ export function App() {
         </div>
 
         {/* Floating Top-Right Map Controls */}
-        <div className="absolute top-3 right-3 z-[1000] flex items-center gap-1.5">
+        <div className="absolute top-16 lg:top-3 right-3 z-[1000] flex items-center gap-1.5">
           <button
             onClick={handleLocateMe}
             disabled={locating}
             title="내 주변 맛집 거리순 정렬"
+            aria-label={locating ? '현재 위치 찾는 중' : '내 주변 맛집 거리순 정렬'}
             className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition ${
               userLocation
                 ? 'bg-blue-600/90 text-white border-blue-400'
-                : 'bg-slate-900/92 text-slate-100 border-slate-700 hover:bg-slate-800'
+                : 'bg-slate-900/95 text-slate-100 border-slate-700 hover:bg-slate-800'
             }`}
           >
             <LocateFixed className={`w-3.5 h-3.5 ${locating ? 'animate-spin' : ''}`} />
@@ -717,7 +789,8 @@ export function App() {
               <button
                 onClick={() => setFitTrigger((x) => x + 1)}
                 title="검색 결과 전체가 보이게 지도 맞추기"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900/92 text-slate-100 border border-slate-700 hover:bg-slate-800 shadow-lg backdrop-blur-md transition"
+                aria-label="검색 결과 전체가 보이게 지도 맞추기"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900/95 text-slate-100 border border-slate-700 hover:bg-slate-800 shadow-lg backdrop-blur-md transition"
               >
                 <Maximize2 className="w-3.5 h-3.5 text-cyan-400" />
                 <span className="hidden sm:inline">전체 맞추기</span>
@@ -726,7 +799,7 @@ export function App() {
               <button
                 onClick={cycleBasemap}
                 title="지도 스타일 전환 (표준 지도 / 다크 맵 / 클린 맵)"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900/92 text-slate-100 border border-slate-700 hover:bg-slate-800 shadow-lg backdrop-blur-md transition"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900/95 text-slate-100 border border-slate-700 hover:bg-slate-800 shadow-lg backdrop-blur-md transition"
               >
                 <Layers className="w-3.5 h-3.5 text-amber-400" />
                 <span>{basemapLabel}</span>
@@ -736,7 +809,7 @@ export function App() {
         </div>
 
         {/* Floating Live Filter Pill */}
-        <div className="hidden xl:flex absolute top-3 left-1/2 -translate-x-1/2 z-[999] items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-900/88 backdrop-blur-md border border-slate-700/80 shadow-lg text-xs text-slate-200 pointer-events-none">
+        <div className="hidden 2xl:flex absolute top-3 left-1/2 -translate-x-1/2 z-[999] items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-lg text-xs text-slate-200 pointer-events-none">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
           <span className="font-semibold">{filterLabel}</span>
           <span className="text-slate-500">|</span>
@@ -748,7 +821,8 @@ export function App() {
           <MapView
             places={filteredPlaces}
             selectedPlace={selectedPlace}
-            onSelectPlace={(p) => setSelectedPlace(p)}
+            onSelectPlace={selectPlace}
+            onTilesFailing={setTilesFailing}
             onBoundsChange={setMapBounds}
             basemap={basemap}
             fitTrigger={fitTrigger}
@@ -768,7 +842,7 @@ export function App() {
             onSortChange={setSortBy}
             onToggleFavorite={toggleFavorite}
             onViewOnMap={(p) => {
-              setSelectedPlace(p);
+              selectPlace(p);
               setViewMode('map');
               if (window.innerWidth < 768) setSidebarOpen(false);
             }}
@@ -783,8 +857,28 @@ export function App() {
             isFavorite={favorites.has(selectedPlace.i)}
             distanceKm={selectedDistance}
             onToggleFavorite={toggleFavorite}
-            onClose={() => setSelectedPlace(null)}
+            samePlace={selectedPlace.sm ? allPlaces.find((p) => p.i === selectedPlace.sm) : undefined}
+            onSelectPlace={selectPlace}
+            onClose={closePlace}
           />
+        )}
+
+        {(notice || (tilesFailing && viewMode === 'map')) && (
+          <div
+            role="status"
+            className="absolute top-28 lg:top-16 left-3 right-3 md:left-1/2 md:right-auto md:-translate-x-1/2 md:max-w-md z-[1001] flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-amber-950/95 border border-amber-500/50 text-amber-100 text-xs shadow-xl"
+          >
+            <span className="flex-1">
+              {notice ?? '지도 배경을 불러오지 못했습니다. 핀과 목록, 검색은 그대로 쓸 수 있습니다.'}
+            </span>
+            <button
+              onClick={() => (notice ? setNotice(null) : setTilesFailing(false))}
+              aria-label="알림 닫기"
+              className="p-1 -m-1 rounded hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
       </main>
 

@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
 import { BasemapStyle, MapBounds, Place, getCategoryMeta } from '../types';
+import { escapeHtml } from '../utils/html';
 
 export interface CameraTarget {
   lat: number;
@@ -22,31 +23,38 @@ interface MapViewProps {
   cameraTarget: CameraTarget | null;
   userLocation: { lat: number; lng: number } | null;
   visible: boolean;
+  onTilesFailing: (failing: boolean) => void;
 }
+
+const OSM_CREDIT = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
+const CARTO_CREDIT = `${OSM_CREDIT} &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>`;
 
 const TILE_CONFIG: Record<BasemapStyle, { url: string; attribution: string; maxZoom: number }> = {
   osm: {
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap contributors',
+    attribution: OSM_CREDIT,
     maxZoom: 19,
   },
   dark: {
     url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    attribution: CARTO_CREDIT,
     maxZoom: 20,
   },
   voyager: {
     url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    attribution: CARTO_CREDIT,
     maxZoom: 20,
   },
 };
+
+/** Markers are added in slices of this size, so that a slow phone stays responsive. */
+const SLICE = 1500;
 
 function createPinIcon(place: Place, isSelected: boolean): L.DivIcon {
   const meta = getCategoryMeta(place.mc);
   return L.divIcon({
     className: isSelected ? 'matjip-pin-selected' : '',
-    html: `<div class="matjip-pin-wrap"><div class="matjip-pin" style="background:${meta.color}"><span class="matjip-pin-inner">${meta.emoji}</span></div></div>`,
+    html: `<div class="matjip-pin-wrap"><div class="matjip-pin" style="background:${meta.color}"><span class="matjip-pin-inner" aria-hidden="true">${meta.emoji}</span></div></div><span class="sr-only">${escapeHtml(place.n)}</span>`,
     iconSize: [0, 0],
     iconAnchor: [0, 0],
   });
@@ -62,14 +70,17 @@ export const MapView: React.FC<MapViewProps> = ({
   cameraTarget,
   userLocation,
   visible,
+  onTilesFailing,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileRef = useRef<L.TileLayer | null>(null);
   const clusterRef = useRef<L.MarkerClusterGroup | null>(null);
   const markersByIdRef = useRef<Map<number, L.Marker>>(new Map());
+  const onSelectRef = useRef(onSelectPlace);
+  onSelectRef.current = onSelectPlace;
   const userMarkerRef = useRef<L.CircleMarker | null>(null);
-  const prevSelectedIdRef = useRef<number | null>(null);
+  const prevSelectedRef = useRef<Place | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -79,20 +90,12 @@ export const MapView: React.FC<MapViewProps> = ({
       zoom: 7,
       zoomControl: false,
       preferCanvas: true,
+      maxZoom: 20, // the cluster layer needs a limit before any tiles are added
     });
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    const cfg = TILE_CONFIG[basemap];
-    tileRef.current = L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
-    }).addTo(map);
-
     const cluster = L.markerClusterGroup({
-      chunkedLoading: true,
-      chunkInterval: 60,
-      chunkDelay: 20,
       maxClusterRadius: 56,
       spiderfyOnMaxZoom: true,
       showCoverageOnHover: false,
@@ -103,7 +106,7 @@ export const MapView: React.FC<MapViewProps> = ({
         const tier = count < 30 ? 'matjip-cluster-sm' : count < 200 ? 'matjip-cluster-md' : 'matjip-cluster-lg';
         const label = count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
         return L.divIcon({
-          html: `<div class="matjip-cluster ${tier}" style="width:${size}px;height:${size}px">${label}</div>`,
+          html: `<div class="matjip-cluster ${tier}" style="width:${size}px;height:${size}px">${label}<span class="sr-only">곳 묶음, 확대</span></div>`,
           className: '',
           iconSize: L.point(size, size),
         });
@@ -125,7 +128,7 @@ export const MapView: React.FC<MapViewProps> = ({
     };
 
     map.on('moveend zoomend', emitBounds);
-    setTimeout(emitBounds, 150);
+    const firstBounds = setTimeout(emitBounds, 150);
 
     const ro = new ResizeObserver(() => {
       map.invalidateSize();
@@ -133,6 +136,7 @@ export const MapView: React.FC<MapViewProps> = ({
     ro.observe(containerRef.current);
 
     return () => {
+      clearTimeout(firstBounds);
       ro.disconnect();
       map.off('moveend zoomend', emitBounds);
       map.remove();
@@ -163,75 +167,67 @@ export const MapView: React.FC<MapViewProps> = ({
       map.removeLayer(tileRef.current);
     }
     const cfg = TILE_CONFIG[basemap];
-    tileRef.current = L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
-    }).addTo(map);
+    let failed = 0;
+    const layer = L.tileLayer(cfg.url, { attribution: cfg.attribution, maxZoom: 20, maxNativeZoom: cfg.maxZoom });
+    layer.on('tileload', () => {
+      failed = 0;
+      onTilesFailing(false);
+    });
+    layer.on('tileerror', () => {
+      failed += 1;
+      if (failed >= 3) onTilesFailing(true);
+    });
+    tileRef.current = layer.addTo(map);
   }, [basemap]);
+
+  const markerFor = (p: Place): L.Marker => {
+    const known = markersByIdRef.current.get(p.i);
+    if (known) return known;
+    const marker = L.marker([p.lat, p.lng], { icon: createPinIcon(p, false) });
+    // Leaflet inserts tooltip text as HTML.
+    marker.bindTooltip(() => escapeHtml(`${p.n} (${p.c})${p.b ? ` · ${p.b}` : ''}`), {
+      direction: 'top',
+      offset: [0, -32],
+      className: 'matjip-tooltip',
+    });
+    marker.on('click', () => onSelectRef.current(p));
+    marker.on('keypress', (e) => {
+      if ((e as L.LeafletKeyboardEvent).originalEvent.key === 'Enter') onSelectRef.current(p);
+    });
+    markersByIdRef.current.set(p.i, marker);
+    return marker;
+  };
+
+  const paint = (p: Place, isSelected: boolean) => {
+    markerFor(p).setIcon(createPinIcon(p, isSelected)).setZIndexOffset(isSelected ? 1000 : 0);
+  };
 
   useEffect(() => {
     const cluster = clusterRef.current;
     if (!cluster) return;
 
     cluster.clearLayers();
-    markersByIdRef.current.clear();
-
-    const newMarkers: L.Marker[] = [];
-    for (const p of places) {
-      if (typeof p.lat !== 'number' || typeof p.lng !== 'number') continue;
-      const isSelected = selectedPlace?.i === p.i;
-      const marker = L.marker([p.lat, p.lng], {
-        icon: createPinIcon(p, isSelected),
-        zIndexOffset: isSelected ? 1000 : 0,
-      });
-
-      const badgeStr = p.b ? ` · ${p.b}` : '';
-      marker.bindTooltip(`${p.n} (${p.c})${badgeStr}`, {
-        direction: 'top',
-        offset: [0, -32],
-        className: 'matjip-tooltip',
-      });
-
-      marker.on('click', () => {
-        onSelectPlace(p);
-      });
-
-      markersByIdRef.current.set(p.i, marker);
-      newMarkers.push(marker);
-    }
-
-    cluster.addLayers(newMarkers);
-    prevSelectedIdRef.current = selectedPlace?.i ?? null;
+    let next = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const addSlice = () => {
+      cluster.addLayers(places.slice(next, next + SLICE).map(markerFor));
+      next += SLICE;
+      if (next < places.length) timer = setTimeout(addSlice, 0);
+    };
+    if (places.length > 0) addSlice();
+    // A newer result must never be mixed with the rest of an older one.
+    return () => clearTimeout(timer);
   }, [places]);
 
   useEffect(() => {
     const map = mapRef.current;
-    const prevId = prevSelectedIdRef.current;
-
-    if (prevId !== null && prevId !== selectedPlace?.i) {
-      const prevMarker = markersByIdRef.current.get(prevId);
-      const prevPlace = places.find((x) => x.i === prevId);
-      if (prevMarker && prevPlace) {
-        prevMarker.setIcon(createPinIcon(prevPlace, false));
-        prevMarker.setZIndexOffset(0);
-      }
-    }
-
+    const prev = prevSelectedRef.current;
+    if (prev && prev.i !== selectedPlace?.i) paint(prev, false);
     if (selectedPlace) {
-      const marker = markersByIdRef.current.get(selectedPlace.i);
-      if (marker) {
-        marker.setIcon(createPinIcon(selectedPlace, true));
-        marker.setZIndexOffset(1000);
-      }
-      if (map) {
-        const targetZoom = Math.max(map.getZoom(), 15);
-        map.flyTo([selectedPlace.lat, selectedPlace.lng], targetZoom, {
-          duration: 0.65,
-        });
-      }
+      paint(selectedPlace, true);
+      map?.flyTo([selectedPlace.lat, selectedPlace.lng], Math.max(map.getZoom(), 15), { duration: 0.65 });
     }
-
-    prevSelectedIdRef.current = selectedPlace?.i ?? null;
+    prevSelectedRef.current = selectedPlace;
   }, [selectedPlace]);
 
   useEffect(() => {
@@ -281,6 +277,8 @@ export const MapView: React.FC<MapViewProps> = ({
   return (
     <div
       ref={containerRef}
+      role="region"
+      aria-label="맛집 지도"
       className={`w-full h-full ${basemap !== 'dark' ? 'light-map' : ''}`}
     />
   );

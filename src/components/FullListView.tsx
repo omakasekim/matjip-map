@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import { Place, getCategoryMeta } from '../types';
 import {
+  DATA_ADDED,
   formatMenuSummary,
+  formatNotes,
   formatPrice,
   getCountryLabel,
   getGoogleMapUrl,
@@ -65,19 +67,20 @@ export const FullListView: React.FC<FullListViewProps> = ({
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-[#070B14] px-4 sm:px-6 pb-16 pt-16">
+    <div className="h-full w-full overflow-y-auto bg-[#070B14] px-4 sm:px-6 pb-16 pt-28 lg:pt-16">
       <div className="max-w-6xl mx-auto">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-800/80">
           <div>
             <h2 className="text-lg font-extrabold text-white">전체 리스트 보기</h2>
             <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-              검색 결과 <span className="text-cyan-400 font-bold">{places.length.toLocaleString('ko-KR')}곳</span> · 지도 보기 버튼으로 위치를 바로 확인할 수 있습니다
+              검색 결과 <span className="text-cyan-400 font-bold">{places.length.toLocaleString('ko-KR')}곳</span> · 지도 보기 버튼으로 위치를 바로 확인할 수 있습니다 · 가격·등급·평점은 {DATA_ADDED} 등록 자료이며 원출처 날짜는 기록되어 있지 않습니다
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
             <select
+              aria-label="정렬"
               value={sortBy}
               onChange={(e) => onSortChange(e.target.value as SortKey)}
               className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-200 focus:outline-none focus:border-cyan-500"
@@ -142,13 +145,15 @@ export const FullListView: React.FC<FullListViewProps> = ({
                               ? 'bg-rose-500/20 border-rose-500/40 text-rose-400'
                               : 'bg-slate-800/70 border-slate-700/80 text-slate-400 hover:text-rose-400'
                           }`}
-                          title="즐겨찾기"
+                          aria-label={`${p.n} 즐겨찾기`}
+                          aria-pressed={isFav}
                         >
                           <Heart className="w-3.5 h-3.5" fill={isFav ? 'currentColor' : 'none'} />
                         </button>
                       </div>
 
                       <h3 className="text-base font-extrabold text-white tracking-tight">{p.n}</h3>
+                      {p.an && <p className="text-xs text-slate-400">{p.an.join(' · ')}</p>}
 
                       {p.b && (
                         <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30">
@@ -175,6 +180,8 @@ export const FullListView: React.FC<FullListViewProps> = ({
                         </div>
                       )}
 
+                      {formatNotes(p) && <p className="mt-1.5 text-[11px] text-amber-300">{formatNotes(p)}</p>}
+
                       <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-slate-400">
                         <span className="flex items-center gap-1 min-w-0 truncate">
                           <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -183,7 +190,7 @@ export const FullListView: React.FC<FullListViewProps> = ({
                         <button
                           onClick={() => handleCopyAddress(p)}
                           className="shrink-0 p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
-                          title="주소 복사"
+                          aria-label={`${p.n} 주소 복사`}
                         >
                           {copiedId === p.i ? (
                             <Check className="w-3.5 h-3.5 text-emerald-400" />

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   MapPin,
@@ -10,9 +10,14 @@ import {
   Share2,
   Navigation,
   Award,
+  Link as LinkIcon,
+  TriangleAlert,
 } from 'lucide-react';
 import { Place, getCategoryMeta } from '../types';
 import {
+  COORD_ADDRESS,
+  DATA_ADDED,
+  formatNotes,
   formatPlaceDiscordLine,
   formatPrice,
   getCountryLabel,
@@ -27,6 +32,9 @@ interface PlaceDetailCardProps {
   isFavorite: boolean;
   distanceKm: number | null;
   onToggleFavorite: (id: number) => void;
+  /** Another entry that may be this very place. */
+  samePlace?: Place;
+  onSelectPlace: (place: Place) => void;
   onClose: () => void;
 }
 
@@ -35,8 +43,13 @@ export const PlaceDetailCard: React.FC<PlaceDetailCardProps> = ({
   isFavorite,
   distanceKm,
   onToggleFavorite,
+  samePlace,
+  onSelectPlace,
   onClose,
 }) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [copiedDiscord, setCopiedDiscord] = useState(false);
   const meta = getCategoryMeta(place.mc);
@@ -48,16 +61,34 @@ export const PlaceDetailCard: React.FC<PlaceDetailCardProps> = ({
       await navigator.clipboard.writeText(text);
       setter(true);
       setTimeout(() => setter(false), 1600);
+      setCopyFailed(false);
     } catch {
-      // ignore
+      setCopyFailed(true);
     }
   };
 
+  useEffect(() => {
+    cardRef.current?.focus({ preventScroll: true });
+    setCopyFailed(false);
+  }, [place.i]);
+
+  const notes = formatNotes(place);
+  const link = `${window.location.origin}${window.location.pathname}?place=${place.i}`;
+
   return (
-    <div className="absolute bottom-4 right-4 left-4 md:left-auto md:w-[410px] z-[1000] bg-slate-900/95 backdrop-blur-xl border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-100">
+    <div
+      ref={cardRef}
+      role="dialog"
+      aria-label={place.n}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+      }}
+      className="absolute bottom-4 right-4 left-4 md:left-auto md:w-[410px] z-[1000] bg-slate-900/95 backdrop-blur-xl border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-100 outline-none"
+    >
       <div className="h-1.5 w-full" style={{ backgroundColor: meta.color }} />
 
-      <div className="p-4 max-h-[68vh] overflow-y-auto">
+      <div className="p-4 max-h-[60dvh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -79,6 +110,7 @@ export const PlaceDetailCard: React.FC<PlaceDetailCardProps> = ({
               )}
             </div>
             <h2 className="text-xl font-bold text-white tracking-tight leading-snug">{place.n}</h2>
+            {place.an && <p className="text-xs text-slate-400 mt-0.5">{place.an.join(' · ')}</p>}
             {place.b && (
               <div className="mt-1.5 inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30">
                 <Award className="w-3.5 h-3.5" />
@@ -91,6 +123,7 @@ export const PlaceDetailCard: React.FC<PlaceDetailCardProps> = ({
             <button
               onClick={() => onToggleFavorite(place.i)}
               title={isFavorite ? '즐겨찾기 해제' : '즐겨찾기 저장'}
+              aria-pressed={isFavorite}
               className={`p-2 rounded-xl border transition ${
                 isFavorite
                   ? 'bg-rose-500/20 border-rose-500/40 text-rose-400'
@@ -98,6 +131,14 @@ export const PlaceDetailCard: React.FC<PlaceDetailCardProps> = ({
               }`}
             >
               <Heart className="w-4 h-4" fill={isFavorite ? 'currentColor' : 'none'} />
+            </button>
+            <button
+              onClick={() => copyText(link, setCopiedLink)}
+              title="이 식당 링크 복사"
+              aria-label={copiedLink ? '링크 복사됨' : '이 식당 링크 복사'}
+              className="p-2 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-400 hover:text-white transition"
+            >
+              {copiedLink ? <Check className="w-4 h-4 text-emerald-400" /> : <LinkIcon className="w-4 h-4" />}
             </button>
             <button
               onClick={onClose}
@@ -123,6 +164,25 @@ export const PlaceDetailCard: React.FC<PlaceDetailCardProps> = ({
             <span>{copiedAddr ? '복사됨' : '복사'}</span>
           </button>
         </div>
+
+        {(notes || COORD_ADDRESS.test(place.a)) && (
+          <p className="mt-2 flex items-start gap-1.5 text-xs text-amber-200">
+            <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>
+              {notes || '주소 없이 좌표만 등록된 곳입니다. 지역 이름은 좌표로 추정했습니다.'}
+              {samePlace && (
+                <button onClick={() => onSelectPlace(samePlace)} className="ml-1 underline hover:text-white">
+                  {samePlace.n} 보기
+                </button>
+              )}
+            </span>
+          </p>
+        )}
+        {copyFailed && (
+          <p role="alert" className="mt-2 text-xs text-rose-300 break-all">
+            복사하지 못했습니다. 직접 선택해 복사해 주세요: {link}
+          </p>
+        )}
 
         {/* Country-aware Navigation links */}
         {place.co === 'KR' ? (
@@ -240,6 +300,9 @@ export const PlaceDetailCard: React.FC<PlaceDetailCardProps> = ({
             </div>
           )}
         </div>
+        <p className="mt-2 text-[11px] text-slate-400">
+          메뉴·가격·등급·평점은 {DATA_ADDED}에 등록된 자료이며 원출처의 날짜는 기록되어 있지 않습니다. 방문 전에 확인하세요.
+        </p>
       </div>
     </div>
   );
