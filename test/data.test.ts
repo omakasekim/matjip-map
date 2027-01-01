@@ -36,6 +36,18 @@ describe('places.json', () => {
     expect(outside.map(label)).toEqual([]);
   });
 
+  it('keeps places in one building together', () => {
+    const buildings = new Map<string, Place[]>();
+    for (const p of PLACES) {
+      const building = p.a.replace(/^(B?\d+F|B\d+|GF), /, '').replace(/, [\d-]{3,8}(?=, )/g, '');
+      if (/^[A-Z]/.test(building)) buildings.set(building, [...(buildings.get(building) ?? []), p]);
+    }
+    const shared = [...buildings.values()].filter((list) => list.length > 1);
+    expect(shared.length).toBeGreaterThan(10);
+    const apart = shared.flatMap((list) => list.slice(1).filter((p) => haversineKm(list[0].lat, list[0].lng, p.lat, p.lng) > 1));
+    expect(apart.map(label)).toEqual([]);
+  });
+
   it('has no hidden or broken characters', () => {
     const broken = PLACES.filter((p) => /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\ufeff\ufffd]|[\u3099\u309a]|&(amp|lt|gt|quot|#\d+);/.test(JSON.stringify(p)));
     expect(broken.map(label)).toEqual([]);
