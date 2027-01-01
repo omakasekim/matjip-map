@@ -32,6 +32,27 @@ describe('search', () => {
     expect(find('ㅋㅋㅋㅋㅋㅋ')).toEqual([]);
   });
 
+  it('finds initial consonants that the keyboard has joined, such as ㄳ for 국수', () => {
+    for (const [joined, apart] of [['ㄳ', 'ㄱㅅ'], ['ㅁㄳ', 'ㅁㄱㅅ'], ['ㅄ', 'ㅂㅅ'], ['ㄺ', 'ㄹㄱ']]) {
+      const ids = find(joined).map((p) => p.i);
+      expect(ids.length, joined).toBeGreaterThan(0);
+      // Typed apart they are two letters of the same word.
+      expect(ids).toEqual(find(apart).map((p) => p.i));
+    }
+  });
+
+  it('can follow a Korean word that is still being typed', () => {
+    const typing = (q: string) => {
+      const match = search(q, true);
+      return PLACES.filter((p) => match(p) > 0).map((p) => p.n);
+    };
+    for (const text of ['진미평ㅇ', '진미평야', '진미평양ㄴ', '진미평양내', '진미평양냉며', '진미 평야']) expect(typing(text), text).toContain('진미평양냉면');
+    expect(typing('을지면오')).toContain('을지면옥'); // 오 becomes 옥
+    expect(typing('을짐')).toContain('을지면옥'); // the ㅁ of 짐 moves on to 면
+    expect(names('진미평야')).toEqual([]); // a finished word means what it says
+    expect(typing('zzzz')).toEqual([]);
+  });
+
   it('finds a merged place by each of its names', () => {
     const a = find('すきやばし 次郎 六本木');
     const b = find('Sukiyabashi Jiro Roppongiten');

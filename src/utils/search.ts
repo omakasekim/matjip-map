@@ -34,6 +34,36 @@ function initialsOf(text: string): string {
   return out;
 }
 
+// Korean keyboards join some neighbouring consonants: typing ㄱ and ㅅ for 국수 shows ㄳ.
+const JOINED: Record<string, string> = {
+  ㄳ: 'ㄱㅅ', ㄵ: 'ㄴㅈ', ㄶ: 'ㄴㅎ', ㄺ: 'ㄹㄱ', ㄻ: 'ㄹㅁ', ㄼ: 'ㄹㅂ', ㄽ: 'ㄹㅅ', ㄾ: 'ㄹㅌ', ㄿ: 'ㄹㅍ', ㅀ: 'ㄹㅎ', ㅄ: 'ㅂㅅ',
+};
+const FINALS = ['', ...'ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ'];
+
+const syllablesFrom = (initial: string): string => {
+  const first = 0xac00 + INITIALS.indexOf(initial) * 588;
+  return `[${String.fromCharCode(first)}-${String.fromCharCode(first + 587)}]`;
+};
+
+/**
+ * What a word can become while its last syllable is still being typed: 평야 and 평ㅇ on the way to 평양,
+ * 남 on the way to 나물. Null when the word does not end in Korean.
+ */
+function unfinished(raw: string): RegExp | null {
+  const last = raw.slice(-1);
+  const before = normalize(raw.slice(0, -1));
+  if (INITIALS.includes(last) && last) return before ? new RegExp(before + syllablesFrom(last)) : null;
+  const n = last.charCodeAt(0) - 0xac00;
+  if (!(n >= 0 && n < 11172)) return null;
+  const final = FINALS[n % 28];
+  const open = last.charCodeAt(0) - (n % 28);
+  if (!final) return new RegExp(`${before}[${last}-${String.fromCharCode(open + 27)}]`);
+  // The final consonant can turn out to begin the next syllable: all of it, or the second half of a joined one.
+  const halves = JOINED[final];
+  const kept = halves ? String.fromCharCode(open + FINALS.indexOf(halves[0])) : String.fromCharCode(open);
+  return new RegExp(before + kept + syllablesFrom(halves ? halves[1] : final));
+}
+
 const groups = (text: string) => text.trim().split('\n').map((line) => line.split(',').map(normalize));
 
 // Words for one food. A search for one also finds places whose kind or name has another.
@@ -140,6 +170,7 @@ const synonyms = (table: string[][], word: string) => table.find((group) => grou
 /**
  * Returns a function that prepares a query and gives each place a score: 0 when it does not match,
  * higher when the name itself matches. Prepared places are kept, so each one is folded only once.
+ * With `typing`, the last word may end in an unfinished Korean syllable; meant for a query that finds nothing otherwise.
  */
 export function createSearcher() {
   const cache = new WeakMap<Place, Indexed>();
@@ -149,14 +180,15 @@ export function createSearcher() {
     return entry;
   };
 
-  return (query: string): ((p: Place) => number) => {
+  return (query: string, typing = false): ((p: Place) => number) => {
     const typed = query.trim().split(/\s+/).filter(Boolean);
     const whole = normalize(query);
     const words = typed
-      .map((raw) => {
+      .map((raw, i) => {
         const consonants = /^[ㄱ-ㅎ]+$/.test(raw);
-        const word = consonants ? raw : normalize(raw);
-        return { word, consonants, foods: synonyms(FOODS, word), areas: synonyms(AREAS, word) };
+        const word = consonants ? raw.replace(/./g, (c) => JOINED[c] ?? c) : normalize(raw);
+        const partly = typing && i === typed.length - 1 ? unfinished(raw) : null;
+        return { word, consonants, partly, foods: synonyms(FOODS, word), areas: synonyms(AREAS, word) };
       })
       .filter((w) => w.word);
     if (words.length === 0) return () => (typed.length === 0 ? 1 : 0);
@@ -169,7 +201,11 @@ export function createSearcher() {
       const alike = (foods: string[], areas: string[]) =>
         foods.some((f) => x.kind.includes(f) || x.names.some((n) => n.includes(f))) || areas.some((a) => x.area.includes(a));
 
-      const every = words.every((w) => (w.consonants ? x.initials.includes(w.word) : has(w.word) || alike(w.foods, w.areas)));
+      const may = (pattern: RegExp) => x.names.some((n) => pattern.test(n)) || pattern.test(x.kind) || pattern.test(x.area) || pattern.test(x.rest);
+
+      const every = words.every((w) =>
+        w.consonants ? x.initials.includes(w.word) : has(w.word) || alike(w.foods, w.areas) || (w.partly !== null && may(w.partly)),
+      );
       if (!every && !(whole && !words.some((w) => w.consonants) && (has(whole) || alike(wholeFoods, wholeAreas)))) return 0;
       if (x.names.includes(whole)) return 4;
       if (whole && x.names.some((n) => n.startsWith(whole))) return 3;
