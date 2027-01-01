@@ -33,16 +33,17 @@ import { PlaceDetailCard } from './components/PlaceDetailCard';
 import { DiscordShareModal } from './components/DiscordShareModal';
 import { FullListView, SortKey } from './components/FullListView';
 import { formatMenuSummary, formatNotes, getCountryLabel, haversineKm } from './utils/format';
+import { isFavoritesEvent, readFavorites, saveFavorites, withCurrentIds } from './utils/favorites';
 import { createSearcher } from './utils/search';
 import { parseUrlState, reconcile, resolveIds, toQueryString } from './utils/urlState';
 
-const FAV_STORAGE_KEY = 'matjip_map_favorites_v2';
 const PAGE_SIZE = 60;
 const BASEMAP_STORAGE_KEY = 'matjip_map_basemap';
 type ViewMode = 'map' | 'list';
 
 const searcher = createSearcher();
 const byName = new Intl.Collator('ko');
+const storage = () => localStorage;
 
 function savedBasemap(): BasemapStyle {
   try {
@@ -81,6 +82,7 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
   const [basemap, setBasemap] = useState<BasemapStyle>(savedBasemap);
   const [fitTrigger, setFitTrigger] = useState(0);
+  const [focusTrigger, setFocusTrigger] = useState(0);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [shareOpen, setShareOpen] = useState(false);
@@ -91,14 +93,22 @@ export function App() {
   const [locating, setLocating] = useState(false);
 
   // Favorites
-  const [favorites, setFavorites] = useState<Set<number>>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(FAV_STORAGE_KEY) || '[]');
-      return new Set(Array.isArray(saved) ? saved : []);
-    } catch {
-      return new Set();
-    }
-  });
+  const [favorites, setFavorites] = useState<Set<number>>(() => readFavorites(storage) ?? new Set());
+  const favoritesRef = useRef(favorites);
+  const currentIdRef = useRef<(id: number) => number | null>((id) => id);
+  const showFavorites = useCallback((ids: Set<number>) => {
+    favoritesRef.current = ids;
+    setFavorites(ids);
+  }, []);
+
+  // Another tab can change the favourites too.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (isFavoritesEvent(e)) showFavorites(withCurrentIds(readFavorites(storage) ?? favoritesRef.current, currentIdRef.current));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [showFavorites]);
 
   // Load dataset
   useEffect(() => {
@@ -118,7 +128,8 @@ export function App() {
         setRegion(wanted.region);
         setSubregion(wanted.sub);
         // Entries can be merged later: keep favourites that were saved under an old id.
-        setFavorites((prev) => new Set([...prev].map((id) => currentId(id) ?? id)));
+        currentIdRef.current = currentId;
+        showFavorites(withCurrentIds(favoritesRef.current, currentId));
 
         const found = wanted.place === null ? null : (data.find((p) => p.i === wanted.place) ?? null);
         if (found) {
@@ -161,18 +172,14 @@ export function App() {
   }, [allPlaces, country, deferredQuery, region, subregion, macroCat, badgeFilter, viewMode, selectedPlace]);
 
   const toggleFavorite = useCallback((id: number) => {
-    setFavorites((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      try {
-        localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify([...next]));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
+    const wanted = !favoritesRef.current.has(id);
+    // Start from what is stored now, so that a favourite from another tab is not lost.
+    const next = new Set(withCurrentIds(readFavorites(storage) ?? favoritesRef.current, currentIdRef.current));
+    if (wanted) next.add(id);
+    else next.delete(id);
+    saveFavorites(storage, next);
+    showFavorites(next);
+  }, [showFavorites]);
 
   // Country counts
   const countryCounts = useMemo(() => {
@@ -204,10 +211,8 @@ export function App() {
 
   // Filtered places
   const filteredPlaces = useMemo(() => {
-    const score = searcher(deferredQuery);
     const scores = new Map<number, number>();
-
-    const out = allPlaces.filter((p) => {
+    const inFilters = allPlaces.filter((p) => {
       if (country !== 'ALL' && p.co !== country) return false;
       if (region !== '전체' && p.r !== region) return false;
       if (subregion !== '전체' && p.sr !== subregion) return false;
@@ -221,15 +226,22 @@ export function App() {
         if (badgeFilter === 'MYMAP' && !b.includes('추천')) return false;
         if (badgeFilter === 'LOCAL' && !b.includes('로컬 명소')) return false;
       }
-
-      const points = score(p);
-      scores.set(p.i, points);
-      return points > 0;
+      return true;
     });
+
+    const matching = (score: (p: Place) => number) =>
+      inFilters.filter((p) => {
+        const points = score(p);
+        scores.set(p.i, points);
+        return points > 0;
+      });
+    let out = matching(searcher(deferredQuery));
+    // Between two finished syllables of Korean nothing matches: keep showing what the word can become.
+    if (out.length === 0) out = matching(searcher(deferredQuery, true));
 
     if (sortBy === 'name') return out.sort((a, b) => byName.compare(a.n, b.n));
     if (sortBy === 'menus') return out.sort((a, b) => (b.mt ?? 0) - (a.mt ?? 0));
-    if (userLocation) {
+    if (sortBy === 'distance' && userLocation) {
       const km = new Map(out.map((p) => [p.i, haversineKm(userLocation.lat, userLocation.lng, p.lat, p.lng)]));
       return out.sort((a, b) => km.get(a.i)! - km.get(b.i)!);
     }
@@ -292,6 +304,7 @@ export function App() {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setSortBy('distance');
         setLocating(false);
         setNotice(null);
       },
@@ -323,6 +336,7 @@ export function App() {
   const selectPlace = useCallback((p: Place) => {
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSelectedPlace(p);
+    setFocusTrigger((x) => x + 1);
   }, []);
   const closePlace = useCallback(() => {
     setSelectedPlace(null);
@@ -816,8 +830,8 @@ export function App() {
           <span className="text-cyan-300 font-bold tabular-nums">{listPlaces.length.toLocaleString('ko-KR')}곳</span>
         </div>
 
-        {/* Keep MapView mounted */}
-        <div className={viewMode === 'map' ? 'w-full h-full' : 'hidden'}>
+        {/* The map stays mounted, and keeps its size behind the list: Leaflet cannot move or measure a map without one. */}
+        <div className={viewMode === 'map' ? 'w-full h-full' : 'absolute inset-0 invisible'}>
           <MapView
             places={filteredPlaces}
             selectedPlace={selectedPlace}
@@ -826,9 +840,9 @@ export function App() {
             onBoundsChange={setMapBounds}
             basemap={basemap}
             fitTrigger={fitTrigger}
+            focusTrigger={focusTrigger}
             cameraTarget={cameraTarget}
             userLocation={userLocation}
-            visible={viewMode === 'map'}
           />
         </div>
 

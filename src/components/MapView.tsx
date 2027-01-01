@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
 import { BasemapStyle, MapBounds, Place, getCategoryMeta } from '../types';
+import { flyTo, flyToPlace } from '../utils/camera';
 import { escapeHtml } from '../utils/html';
 
 export interface CameraTarget {
@@ -20,9 +21,10 @@ interface MapViewProps {
   onBoundsChange: (bounds: MapBounds) => void;
   basemap: BasemapStyle;
   fitTrigger: number;
+  /** Changes each time a place is chosen, also when it is the same one again. */
+  focusTrigger: number;
   cameraTarget: CameraTarget | null;
   userLocation: { lat: number; lng: number } | null;
-  visible: boolean;
   onTilesFailing: (failing: boolean) => void;
 }
 
@@ -67,9 +69,9 @@ export const MapView: React.FC<MapViewProps> = ({
   onBoundsChange,
   basemap,
   fitTrigger,
+  focusTrigger,
   cameraTarget,
   userLocation,
-  visible,
   onTilesFailing,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -148,19 +150,6 @@ export const MapView: React.FC<MapViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!visible || !mapRef.current) return;
-    const t = setTimeout(() => {
-      mapRef.current?.invalidateSize();
-      if (selectedPlace) {
-        mapRef.current?.flyTo([selectedPlace.lat, selectedPlace.lng], Math.max(mapRef.current.getZoom(), 15), {
-          duration: 0.5,
-        });
-      }
-    }, 60);
-    return () => clearTimeout(t);
-  }, [visible]);
-
-  useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     if (tileRef.current) {
@@ -225,15 +214,15 @@ export const MapView: React.FC<MapViewProps> = ({
     if (prev && prev.i !== selectedPlace?.i) paint(prev, false);
     if (selectedPlace) {
       paint(selectedPlace, true);
-      map?.flyTo([selectedPlace.lat, selectedPlace.lng], Math.max(map.getZoom(), 15), { duration: 0.65 });
+      if (map) flyToPlace(map, selectedPlace, window.innerWidth < 768, 0.65);
     }
     prevSelectedRef.current = selectedPlace;
-  }, [selectedPlace]);
+  }, [selectedPlace, focusTrigger]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !cameraTarget) return;
-    map.flyTo([cameraTarget.lat, cameraTarget.lng], cameraTarget.zoom, { duration: 0.7 });
+    flyTo(map, [cameraTarget.lat, cameraTarget.lng], cameraTarget.zoom, 0.7);
   }, [cameraTarget]);
 
   useEffect(() => {
@@ -241,7 +230,7 @@ export const MapView: React.FC<MapViewProps> = ({
     if (!map || fitTrigger === 0 || places.length === 0) return;
 
     if (places.length === 1) {
-      map.flyTo([places[0].lat, places[0].lng], 15, { duration: 0.6 });
+      flyTo(map, [places[0].lat, places[0].lng], 15, 0.6);
       return;
     }
 
@@ -270,7 +259,7 @@ export const MapView: React.FC<MapViewProps> = ({
       })
         .bindTooltip('내 현재 위치', { direction: 'top', className: 'matjip-tooltip' })
         .addTo(map);
-      map.flyTo([userLocation.lat, userLocation.lng], 13, { duration: 0.7 });
+      flyTo(map, [userLocation.lat, userLocation.lng], 13, 0.7);
     }
   }, [userLocation]);
 
