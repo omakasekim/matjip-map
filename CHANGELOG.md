@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.1.1] - 2027-01-02
+
+### Fixed
+
+- The list view blanked the whole page when a link named a country or region (`?view=list&country=HK`), and so did "지도 보기" on a restaurant in the list.
+- Favourites set in one tab were overwritten by another open tab. A damaged entry no longer discards the rest.
+- "내 주변" now sorts by distance, and the default order can be chosen again afterwards. "지도 내" in the list view no longer empties it.
+- On a phone the chosen pin was hidden behind the restaurant card. It now stands above it.
+- Search: initial consonants that a keyboard joins (ㄳ, ㅄ) find places, and the list no longer empties while a Korean syllable is half typed.
+- The pin of Circum- stood 13 km from its hotel.
+
 ## [1.1.0] - 2026-12-24
 
 ### Fixed
